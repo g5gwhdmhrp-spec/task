@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Daymark tasks</title>
+<meta name="claude:search" content="A to-do list web app. Add tasks with priority and due date, search and filter them, edit or delete with undo, and run a 25-minute focus timer (Pomodoro) on any task. Blue and white with a dark mode.">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef1f8;--card:#fff;--ink:#161b33;--mute:#5d6485;--line:#d9deec;--accent:#3448e0;--onaccent:#fff;--high:#c62f55;--med:#9a6400;--low:#187a5c;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#101427;--card:#1a2039;--ink:#eaedfa;--mute:#a3aacb;--line:#2d355a;--accent:#8c9bff;--onaccent:#101427;--high:#ff7d9c;--med:#f0b44c;--low:#5fd3ae;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#101427;--card:#1a2039;--ink:#eaedfa;--mute:#a3aacb;--line:#2d355a;--accent:#8c9bff;--onaccent:#101427;--high:#ff7d9c;--med:#f0b44c;--low:#5fd3ae;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Bricolage Grotesque",system-ui,sans-serif}
+main{max-width:680px;margin:auto;padding:28px 16px 90px}
+h1{font-size:2.4rem;margin:0;line-height:1.1}
+p{margin:4px 0;color:var(--mute)}
+input,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.primary{background:var(--accent);color:var(--onaccent);border-color:var(--accent);font-weight:700}
+.bar{height:8px;background:var(--line);border-radius:8px;margin:14px 0 20px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--accent);transition:width .3s}
+form,.tools{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+#text,#search{flex:1 1 220px;min-width:0}
+.tabs button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+ul{list-style:none;padding:0;margin:0}
+li{display:flex;gap:10px;align-items:center;background:var(--card);border:1px solid var(--line);border-left:5px solid var(--p);border-radius:12px;padding:10px 12px;margin-bottom:8px}
+li input[type=checkbox]{width:22px;height:22px;accent-color:var(--accent);flex:none}
+.body{flex:1;min-width:0;overflow-wrap:anywhere}
+.body small{display:block;color:var(--mute)}
+.done .body span{text-decoration:line-through;color:var(--mute)}
+.late small{color:var(--high)}
+li button{padding:4px 9px;font-size:.85rem}
+#focus{background:var(--accent);color:var(--onaccent);border-radius:16px;padding:18px;margin-bottom:16px;text-align:center;overflow-wrap:anywhere}
+#clock{font-size:3.5rem;font-weight:700;font-variant-numeric:tabular-nums}
+#focus button{color:var(--ink);margin:0 4px}
+#toast{position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:12px;white-space:nowrap}
+#toast button{color:var(--ink);padding:4px 10px;margin-left:8px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1 id="today"></h1>
+<p id="stats"></p>
+<div class="bar"><i id="fill"></i></div>
+<section id="focus" hidden>
+<div id="ftask"></div><div id="clock" aria-live="off">25:00</div>
+<button id="pause">Pause</button><button id="stop">Stop</button>
+</section>
+<form id="form">
+<input id="text" placeholder="What needs doing?" aria-label="New task" required>
+<select id="pri" aria-label="Priority"><option value="1">High</option><option value="2" selected>Medium</option><option value="3">Low</option></select>
+<input id="due" type="date" aria-label="Due date">
+<button class="primary">Add task</button>
+</form>
+<div class="tools tabs">
+<button data-f="all">All</button><button data-f="today">Due today</button><button data-f="open">Open</button><button data-f="done">Done</button>
+</div>
+<div class="tools"><input id="search" type="search" placeholder="Search tasks" aria-label="Search tasks"><button id="clear">Clear done</button></div>
+<ul id="list"></ul>
+<p id="empty"></p>
+</main>
+<div id="toast" role="status" hidden>Deleted<button id="undo">Undo</button></div>
+<script>
+const $=id=>document.getElementById(id);
+let tasks=[],filter='all',backup,editing=null,timer,left=0,endAt=0,toastT;
+try{tasks=JSON.parse(localStorage.getItem('daymark'))||[]}catch(e){}
+const save=()=>{try{localStorage.setItem('daymark',JSON.stringify(tasks))}catch(e){}};
+const day=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+const names={1:'High',2:'Medium',3:'Low'},colors={1:'var(--high)',2:'var(--med)',3:'var(--low)'};
+function el(tag,props){return Object.assign(document.createElement(tag),props)}
+function render(){
+  const t=day(),q=$('search').value.toLowerCase();
+  const done=tasks.filter(x=>x.done).length;
+  $('today').textContent=new Date().toLocaleDateString('en',{weekday:'long',month:'long',day:'numeric'});
+  $('stats').textContent=tasks.length?`${done} of ${tasks.length} tasks done`:'A fresh start.';
+  $('fill').style.width=(tasks.length?done/tasks.length*100:0)+'%';
+  const shown=tasks.filter(x=>(filter=='all'||filter=='done'&&x.done||filter=='open'&&!x.done||filter=='today'&&x.due==t)&&x.text.toLowerCase().includes(q))
+    .sort((a,b)=>a.done-b.done||a.pri-b.pri||(a.due||'9999').localeCompare(b.due||'9999'));
+  $('list').replaceChildren(...shown.map(x=>{
+    const li=el('li',{className:(x.done?'done':x.due&&x.due<t?'late':'')});
+    li.style.setProperty('--p',colors[x.pri]);
+    const c=el('input',{type:'checkbox',checked:x.done,onchange(){x.done=c.checked;save();render()}});
+    c.setAttribute('aria-label','Done: '+x.text);
+    const b=el('div',{className:'body'});
+    if(editing===x.id){
+      const i=el('input',{value:x.text});i.style.width='100%';
+      i.onkeydown=e=>{if(e.isComposing)return;if(e.key=='Enter'){x.text=i.value.trim()||x.text;editing=null;save();render()}if(e.key=='Escape'){editing=null;render()}};
+      b.append(i,el('small',{textContent:'Enter saves, Esc cancels'}));setTimeout(()=>i.focus());
+    }else b.append(el('span',{textContent:x.text,dir:'auto'}),el('small',{textContent:names[x.pri]+' priority'+(x.due?(x.due<t&&!x.done?', overdue since ':', due ')+x.due:'')}));
+    const btn=(label,fn)=>el('button',{type:'button',textContent:label,onclick:fn});
+    li.append(c,b,btn('Focus',()=>start(x.text)),btn('Edit',()=>{editing=x.id;render()}),btn('Delete',()=>remove([x])));
+    return li;
+  }));
+  $('empty').textContent=shown.length?'':tasks.length?'No tasks match this view.':'Add your first task above.';
+  document.querySelectorAll('[data-f]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.f==filter));
+}
+function remove(items){
+  if(!items.length)return;
+  backup=items;tasks=tasks.filter(x=>!items.includes(x));save();render();
+  $('toast').hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>$('toast').hidden=true,6000);
+}
+function tick(){
+  left=Math.max(0,Math.ceil((endAt-Date.now())/1000));
+  $('clock').textContent=String(left/60|0).padStart(2,'0')+':'+String(left%60).padStart(2,'0');
+  if(!left){clearInterval(timer);timer=null;$('ftask').textContent='Time is up. Take a 5-minute break.';$('pause').hidden=true}
+}
+function run(){endAt=Date.now()+left*1000;timer=setInterval(tick,500);$('pause').textContent='Pause';tick()}
+function start(name){clearInterval(timer);left=1500;$('ftask').textContent=name;$('focus').hidden=false;$('pause').hidden=false;run();scrollTo(0,0)}
+$('pause').onclick=()=>{if(timer){tick();clearInterval(timer);timer=null;$('pause').textContent='Resume'}else run()};
+$('stop').onclick=()=>{clearInterval(timer);timer=null;$('focus').hidden=true};
+$('form').onsubmit=e=>{e.preventDefault();const text=$('text').value.trim();if(!text)return;
+  tasks.push({id:Date.now(),text,pri:+$('pri').value,due:$('due').value,done:false});$('text').value='';$('due').value='';filter='all';$('search').value='';save();render()};
+document.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{filter=b.dataset.f;render()});
+$('search').oninput=render;
+$('clear').onclick=()=>remove(tasks.filter(x=>x.done));
+$('undo').onclick=()=>{tasks.push(...backup);backup=[];$('toast').hidden=true;save();render()};
+render();
+</script>
+</body>
+</html>
